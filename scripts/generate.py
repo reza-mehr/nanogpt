@@ -7,7 +7,6 @@ This file contains the code to generate text using a trained model.
 #%% Imports:
 
 from pathlib import Path
-import torch
 from dataclasses import dataclass
 import tyro
 

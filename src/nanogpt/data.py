@@ -199,8 +199,22 @@ def get_batch_rand(split: TokenSplit, cfg: TrainConfig, device: str | None = Non
 
 def _to_device(x: torch.Tensor, y: torch.Tensor, device: str) -> tuple[torch.Tensor, torch.Tensor]:
     '''
-    Function to move a batch to 'device', asynchronously from pinned memory on CUDA. The device must name the rank's
-    GPU under DDP ('cuda:<local_rank>'): a bare 'cuda' means the current device, which is GPU 0 on every rank.
+    Function to move a batch to 'device', asynchronously from pinned memory on CUDA.
+
+    Parameters
+    ----------
+    x: torch.Tensor
+        Input tensor to move to device.
+    y: torch.Tensor
+        Target tensor to move to device.
+    device: str
+        Device to move the tensors to. The device must name the rank's GPU under DDP ('cuda:<local_rank>'): a bare 'cuda' means the current device, which is GPU 0 on every rank.
+
+    Returns
+    -------
+    tuple[torch.Tensor, torch.Tensor]
+        Tensors on the right device.
+
     '''
     if device.startswith('cuda'):
         return x.pin_memory().to(device, non_blocking=True), y.pin_memory().to(device, non_blocking=True)

@@ -9,13 +9,13 @@ The model and training recipe follow the video: TF32, mixed bf16, `torch.compile
 - **Measurement:** the optimization journey benchmarked step by step (throughput, peak memory, and MFU at three sequence lengths), a DDP scaling curve, the compile-order comparison, and a recompile check.
 - **Reliability:** exact resume under DDP (every rank's RNG state checkpointed), a 6-step check of the main run's path on all GPUs, a laptop smoke mode, and one-command reproduction (`scripts/reproduce_gpt2.sh`).
 - **Testing:** gradient accumulation vs. one large batch, DDP on CPU/gloo vs. a single process, gradient sync once per step for both compile orders, and resume vs. a continuous run.
-- **Data:** pinned dataset revision, SHA-256 checksums verified before training, and resumable preparation on a CPU-only machine.
+- **Data:** pinned dataset revision, SHA-256 checksums verified before training, and resumable preparation.
 
 ## Highlights
 
 All on A100-SXM4-80GB: benchmarks on one GPU, training on eight.
 
-- **DDP scaling 94.6%** using 8 GPUs compared to the baseline training using a single GPU.
+- **94.6% DDP scaling** using 8 GPUs compared to the baseline training using a single GPU.
 - **Training throughput 8.0–11.1×** across the optimization journey ($T$ = 256–1024). TF32 tensor cores and `torch.compile` dominate; bf16 adds only +14–16% because it comes after TF32, which already moved the matmuls onto the tensor cores.
 - **Peak memory up to −64%** across the optimization journey ($T$ = 256–1024). `torch.compile` and SDPA (Flash attention) dominate.
 - **56.7% MFU** against the A100's bf16 peak of 312 TFLOP/s.
@@ -45,14 +45,15 @@ The figure below shows the training and validation curves:
 
 - **No overfitting:** the final train/val gap is only 0.015 (3.0450 vs. 3.0604).
 - **The plateau comes from the schedule:** the cosine decay reaches its floor (6e-5) at the last step, so the updates shrink and the loss flattens as the decay finishes.
-- **Past compute-optimal:** 10.0B tokens for 124.5M parameters is ≈80 tokens per parameter, four times the compute-optimal ≈20 ([Hoffmann et al., 2022](https://arxiv.org/abs/2203.15556)). More tokens would still lower the loss, but with diminishing returns. In contrast, the TinyStories model saw about 2 tokens per parameter and was under-trained ([here](NANOGPT.md#trained-models)).
+- **Past compute-optimal:** 10.0B tokens for 124.5M parameters is ≈80 tokens per parameter, four times the compute-optimal ≈20 ([Hoffmann et al., 2022](https://arxiv.org/abs/2203.15556)). More tokens would still lower the loss, but with diminishing returns. In contrast, the [TinyStories model](NANOGPT.md#trained-models) saw about 2 tokens per parameter and was under-trained.
 
 ### Samples
 
 Best checkpoint (step 18,500), bf16 weights (`model.pt`), temperature 0.8, top-k 50, seed 0, CPU, 200 new tokens; first sample, not cherry-picked.
 
-- **Pure sampling fails on FineWeb-Edu:** the samples logged during training used temperature 1.0 and no top-k, the same settings that gave fluent text for TinyShakespeare and TinyStories ([here](NANOGPT.md#samples)), and produced nonsense; see them [here](../assets/a100x8_2026_11_27/runs/gpt2_full/main/report.md#samples). FineWeb-Edu is less predictable than TinyStories (3.06 vs. 1.34 nats per token; 1 nat ≈ 1.44 bits), so more probability sits in the long tail, and pure sampling draws from it. Top-k removes the tail, and temperature < 1 sharpens what's left.
-- **Both prompts use the same seed,** so their random draws line up step by step; that's why the temperature-1.0 samples share words ("soda", "slopes from").
+- **Pure sampling fails on FineWeb-Edu:** the samples logged during training used temperature 1.0 and no top-k and produced nonsense; see them [here](../assets/a100x8_2026_11_27/runs/gpt2_full/main/report.md#samples). The same settings gave fluent text for TinyShakespeare and TinyStories [here](NANOGPT.md#samples).
+    - This is because FineWeb-Edu is less predictable than TinyStories (3.06 vs. 1.34 nats per token; 1 nat ≈ 1.44 bits), so more probability sits in the long tail, and pure sampling draws from it. Top-k removes the tail, and temperature < 1 sharpens what's left.
+    - Both prompts use the same seed, so their random draws line up step by step; that's why the temperature-1.0 samples share words ("soda", "slopes from").
 - **Lower temperature and top-k trade gibberish for repetition:** the first sample loops ("A language model is a type of language model."). A sharper distribution falls into the model's own high-probability loops, because each repeat makes the next one more likely. This degeneration is described by [Holtzman et al., 2019](https://arxiv.org/abs/1904.09751), who propose nucleus (top-p) sampling as a middle ground.
 
 **Prompt** `"Hello, I'm a language model,"`:
@@ -88,14 +89,14 @@ Throughput as a function of the number of GPUs, for a fixed batch of 2^19 = 524,
 | gradient accumulation steps | 8 | 4 | 2 | 1 |
 | mean throughput (tok/s) | 220,291 | 433,663 | 837,804 | 1,666,798 |
 | speedup vs. 1 GPU | — | 1.97× | 3.80× | 7.57× |
-| scaling efficiency (speedup / GPUs) | — | 98.4% | 95.1% | 94.6% |
+| **scaling efficiency (speedup / GPUs)** | — | **98.4%** | **95.1%** | **94.6%** |
 | peak GPU memory (GiB) | 41.1 | 40.5 | 40.5 | 40.0 |
 | mean MFU per GPU (%) | 60.4 | 59.4 | 57.4 | 57.1 |
 | details | [report](../assets/a100x8_2026_11_27/runs/gpt2_full/ddp/n1/report.md) | [report](../assets/a100x8_2026_11_27/runs/gpt2_full/ddp/n2/report.md) | [report](../assets/a100x8_2026_11_27/runs/gpt2_full/ddp/n4/report.md) | [report](../assets/a100x8_2026_11_27/runs/gpt2_full/ddp/n8_after_ddp/report.md) |
 
-- **Scaling is near-linear:** most of the gradient all-reduce is hidden behind the backward pass, and the remaining ~5% at 8 GPUs is communication and synchronization that isn't overlapped (profiling it is a [Next Step](#next-steps)).
-- **Memory stays flat** because each GPU processes the same micro-batch; only the number of accumulation substeps changes.
-- **Per-GPU MFU drops with scaling efficiency,** a cheap sanity check: if they drop together, the lost time is outside the kernels (communication or waiting), not slower compute.
+- **Scaling is near-linear:** most of the gradient all-reduce is hidden behind the backward pass, and the remaining ~5% at 8 GPUs is communication and synchronization that isn't overlapped. Profiling it, is a [Next Step](#next-steps).
+- **Memory stays flat:** each GPU processes the same micro-batch; only the number of accumulation substeps changes.
+- **Per-GPU MFU drops with scaling efficiency:** the lost time is outside the kernels (communication or waiting), not slower compute.
 
 ### Training Benchmarks
 
@@ -116,10 +117,10 @@ The impact of the training optimization journey on throughput, peak memory, and 
 
 - **TF32: +201–232%,** but that's 3.3× against an 8× gap in peak (156 vs. 19.5 TFLOP/s): once the matmuls are fast, everything that isn't a matmul starts to dominate.
 - **Mixed bf16: only +14–16%,** because it comes after TF32, which already moved the matmuls onto the tensor cores.
-- **`torch.compile`: +74–139%:** fusing element-wise ops means fewer kernel launches and fewer round trips to memory.
+- **`torch.compile`: +74–139%,** fusing element-wise ops means fewer kernel launches and fewer round trips to memory.
 - **SDPA (Flash attention): +7 to +38%,** growing with $T$, because it doesn't materialize the $T \times T$ attention matrix.
 - **Padding the vocabulary to 50,304: +1–2%.**
-- **Fused AdamW: +24% at $T$ = 256 but only +7% at $T$ = 1024.** The optimizer step costs the same at any $T$ (it depends only on the 124.5M parameters), while the forward and backward passes grow with tokens per step. At 16 × 256 = 4,096 tokens per step the optimizer is a large share of the step; in the main run (524,288 tokens per step) it's a tiny one, so this gain doesn't carry over.
+- **Fused AdamW: +24% at $T$ = 256 but only +7% at $T$ = 1024.** The optimizer step costs the same at any $T$ (it depends only on the 124.5M parameters), while the forward and backward passes grow with tokens per step. At $B \times T$ = 16 × 256 = 4,096 tokens per step, the optimizer is a large share of the step. In the main run (524,288 tokens per step) it's a tiny one, so this gain doesn't carry over.
 
 #### Peak memory (MiB)
 
@@ -151,11 +152,12 @@ The impact of the training optimization journey on throughput, peak memory, and 
 | +padding      | 34.4 (+2%)   | 43.0 (+1%)   | 51.1 (+1%)   |
 | +fused AdamW  | 42.7 (+24%)  | 48.6 (+13%)  | 54.6 (+7%)   |
 
-- **The denominator is the peak for each row's precision,** from [`peak_flops.csv`](../src/nanogpt/peak_flops.csv): fp32 (baseline) 19.5 TFLOP/s, TF32 (second row) 156 TFLOP/s, bf16 (the rest) 312 TFLOP/s.
+- **The denominator is the peak for each row's precision:**
+    - fp32 (baseline) 19.5 TFLOP/s, TF32 (second row) 156 TFLOP/s, bf16 (the rest) 312 TFLOP/s ([`peak_flops.csv`](../src/nanogpt/peak_flops.csv)).
     - As a result, MFU is only comparable within one precision: it falls over the first three rows while [throughput](#throughput-tokenssec) rises 3.4–3.8×, because the peak grows faster than the throughput.
     - The baseline's 75.8%: fp32's low peak makes it compute-bound.
-- **FLOP counts include the full $T \times T$ attention,** not halved for causal masking, following PaLM ([Chowdhery et al., 2022](https://arxiv.org/abs/2204.02311), Appendix B) and Karpathy.
-- **The padded vocabulary's FLOPs are included,** since the padded rows still go through the matmuls.
+- **FLOP counts include the full $T \times T$ attention:** not halved for causal masking, following PaLM ([Chowdhery et al., 2022](https://arxiv.org/abs/2204.02311), Appendix B) and Karpathy.
+- **The padded vocabulary's FLOPs are included:** the padded rows still go through the matmuls.
 - **The benchmark matches the main run:** the last row reaches 54.6% MFU at $T$ = 1024 with batch size 16 on one GPU; the main run reached 56.7% with micro-batch 64 on 8 GPUs.
 
 ### HellaSwag
@@ -165,18 +167,18 @@ The impact of the training optimization journey on throughput, peak memory, and 
 <img src="../assets/a100x8_2026_11_27/runs/gpt2_full/main/hellaswag.png" width="600" alt="HellaSwag accuracy">
 
 - **Random choice scores 0.25.** At step 500 the model scores 0.238, below chance, likely because per-token loss favors endings made of common tokens until the model uses the context.
-- **The run reaches OpenAI's pre-trained GPT-2 124M weights:** it first passes 0.2966 at step 14,000 (7.3B tokens) and stays above it from step 15,000 (7.9B tokens). With a standard error of ≈0.0046, the final 0.3014 matches rather than beats it. Scores for the pre-trained weights with the same code:
+- **The final score 0.3014 matches OpenAI's pre-trained GPT-2 124M weights within a standard error of ≈0.0046.** It first passes 0.2966 at step 14,000 (7.3B tokens) and stays above it from step 15,000 (7.9B tokens). Scores for the pre-trained weights with the same code:
     - 0.2955 in fp32 ([report](../assets/a100x8_2026_11_27/results/hellaswag/gpt2_fp32/report.md));
     - 0.2966 in mixed bf16 ([report](../assets/a100x8_2026_11_27/results/hellaswag/gpt2_mixed_bf16/report.md)): 11 more correct answers, from bf16 rounding flipping near-ties in the forward pass;
-    - see [this section](#hellaswag-1) for the command to reproduce.
+    - See [this section](#hellaswag-1) for the command to reproduce.
 - **GPT-3 Small (125M) scores ≈0.337** ([Brown et al., 2020](https://arxiv.org/abs/2005.14165), zero-shot), after 300B training tokens vs. 10.0B here.
 - **About 0.311 is reported for the same weights** with [EleutherAI's lm-evaluation-harness](https://github.com/EleutherAI/lm-evaluation-harness), whose preprocessing and per-character normalization differ from the scoring here; not reproduced in this repo.
 
 ### DDP vs Compile Order
 
-This section tests whether the order of wrapping the model in DDP and compiling it affects how communication overlaps with computation. PyTorch [recommends](https://docs.pytorch.org/docs/2.15/notes/ddp.html) wrapping first and compiling the DDP model, so that "TorchDynamo's DDPOptimizer helps by breaking the forward graph at the logical boundaries of DDP's allreduce buckets during backwards" ([TorchDynamo DDPOptimizer](https://docs.pytorch.org/docs/2.15/notes/ddp.html#torchdynamo-ddpoptimizer)).
+This section tests whether the order of wrapping the model in DDP and compiling it affects how communication overlaps with computation. PyTorch [recommends](https://docs.pytorch.org/docs/2.15/notes/ddp.html) wrapping first and then compiling the DDP model, so that "TorchDynamo's DDPOptimizer helps by breaking the forward graph at the logical boundaries of DDP's allreduce buckets during backwards" ([TorchDynamo DDPOptimizer](https://docs.pytorch.org/docs/2.15/notes/ddp.html#torchdynamo-ddpoptimizer)).
 
-- **Why the order should matter:** each piece between bucket boundaries is compiled separately, so the all-reduce for one bucket runs while the backward of the next piece is still computing. If the model is compiled first and wrapped after, Dynamo can't see DDP's buckets: the compiled backward runs as one block, and the all-reduce hooks fire only "*after* the whole optimized backwards computation finishes", which removes the overlap.
+- **Why should the order matter?** Each piece between bucket boundaries is compiled separately, so the all-reduce for one bucket runs while the backward of the next piece is still computing. If the model is compiled first and wrapped after, Dynamo can't see DDP's buckets: the compiled backward runs as one block, and the all-reduce hooks fire only "*after* the whole optimized backwards computation finishes", which removes the overlap.
 - **Karpathy compiles first** (`model = torch.compile(model)`, then `DDP(model)`), so this compares the tutorial's order with the recommended one.
 
 | | compile after DDP (recommended) | compile before DDP (Karpathy) |
@@ -196,7 +198,7 @@ This release adds the following on top of the [NanoGPT engineering](NANOGPT.md#e
 
 **Distributed**
 
-- **Per-rank RNG checkpoints:** rank 0 gathers every rank's random number generator (RNG) states with `gather_object` and saves them in one checkpoint; on resume, each rank restores its own entry, so resuming a DDP run reproduces the uninterrupted run. Resuming with a different number of GPUs works, but reseeds each rank from the run's seed, step, and rank, so it isn't bit-exact.
+- **Per-rank RNG checkpoints:** rank 0 gathers every rank's random number generator (RNG) state with `gather_object` and saves them in one checkpoint; on resume, each rank restores its own entry, so resuming a DDP run reproduces the uninterrupted run. Resuming with a different number of GPUs works, but reseeds each rank from the run's seed, step, and rank, so it isn't bit-exact.
 - **Device rules:** under DDP every rank calls `torch.cuda.set_device` and passes `ddp.device` (`cuda:<local_rank>`), never a bare `'cuda'` or a `torch.cuda.*` call without a device. CPU/gloo tests can't catch a violation; see [Eval and object collectives on `cuda:0`](#eval-and-object-collectives-on-cuda0).
 - **Gradient sync through the compile wrapper:** setting `require_backward_grad_sync` on the compiled DDP model works the same as DDP's `no_sync()` context manager during accumulation substeps, because attribute reads and writes pass through the compile wrapper to the DDP module.
 
@@ -204,13 +206,13 @@ This release adds the following on top of the [NanoGPT engineering](NANOGPT.md#e
 
 - **Sequential data loader:** each rank reads its own strided slice of the token stream, so no two ranks see the same tokens, and reads are contiguous.
 - **Independent RNGs:** validation and HellaSwag batches use their own RNGs, separate from the training ranks', so evaluating doesn't change the training batches or the checkpointed state.
-- **Data provenance:** the tokenized data records the dataset's repo id and revision, in case the dataset changes upstream, and a SHA-256 checksum of each split, checked before training to catch corruption in transfer between machines.
-- **Spawn context in tests:** the HellaSwag test uses `mp.get_context('spawn')`, since `fork()` in a process that already runs threads can deadlock.
+- **Data provenance:** the tokenized data records the dataset's repo-id and revision, in case the dataset changes upstream, and a SHA-256 checksum of each split, checked before training to catch corruption in transfer between machines.
+- **Spawn context in tests:** the HellaSwag test uses `mp.get_context('spawn')`. Calling `fork()` in a process that already runs threads can deadlock.
 
 **Compile**
 
 - **Compile threads:** with several ranks, `scripts/ddp.sh` sets `TORCHINDUCTOR_COMPILE_THREADS=1`, so each rank compiles in its own process without a worker pool; see [Compile deadlock](#compile-deadlock-at-2-gpus).
-- **Fresh compiles per benchmark cell:** each benchmark cell calls `torch._dynamo.reset()`, so it compiles from scratch, and the variants' accumulated recompiles don't hit Dynamo's recompile limit, after which it falls back to eager mode.
+- **Fresh compiles per benchmark cell:** each benchmark cell calls `torch._dynamo.reset()`, so it compiles from scratch, and the variants' accumulated recompiles don't hit Dynamo's recompile limit, after which it would fall back to eager mode.
 - **Matmul precision as a context:** the benchmark step sets the matmul precision once for its whole life cycle and restores the global state afterwards, without adding work inside the timed loop.
 - **Profiler regions:** Dynamo ignores `record_function` regions inside compiled code (it warns "Profiler record function … will be ignored"), so the labeled profiles only work on an uncompiled model.
 
@@ -233,7 +235,7 @@ All three failures came from paths the laptop tests (CPU, gloo, few cores, tiny 
 
 - **Symptom:** under DDP, evaluation batches landed on `cuda:0` for every rank, and `gather_object` failed with "Tensor found on device cuda:0".
 - **Cause:** a bare `'cuda'` means the current device, which is `cuda:0` unless `torch.cuda.set_device` is called. Training was unaffected because DDP's `forward` moves its inputs to the rank's device, which hid the bug; evaluation and object collectives don't go through that path.
-- **Fix:** the [device rules](#engineering): `set_device` before process-group init, and `ddp.device` everywhere else.
+- **Fix:** the [device rules](#engineering). `set_device` is called before process-group init, and `ddp.device` is used everywhere else.
 
 ### Fabric Manager restarted by background updates
 
@@ -271,7 +273,6 @@ gcloud storage rsync -r data/fineweb gs://<bucket>/data/fineweb
 
 ```bash
 ssh -i <key> -o IdentitiesOnly=yes ubuntu@<public-ip>
-
 sudo systemctl disable --now unattended-upgrades apt-daily.timer apt-daily-upgrade.timer
 pgrep -c -f 'unattended-upgrade|apt'        # must print 0
 ```
@@ -351,7 +352,7 @@ bash scripts/reproduce_gpt2.sh full
 ```
 
 - Everything is logged to `logs/reproduce_gpt2_<mode>_<timestamp>.log`; each phase header shows the elapsed time, and the total wall time is printed at the end, so the cost is the hourly rate × hours.
-- Results land in `runs/gpt2_<mode>/` and `results/`, and the outputs are bundled into one archive at the end, ready to copy off the node.
+- Results land in `runs/gpt2_<mode>/` and `results/gpt2_<mode>/`, and the outputs are bundled into one archive at the end, ready to copy off the node.
 
 ### Generation
 

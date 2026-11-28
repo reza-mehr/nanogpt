@@ -61,12 +61,15 @@ class DDPInfo:
         rank = int(os.environ['RANK'])
         local_rank = int(os.environ['LOCAL_RANK'])
 
+        # Initialize the process group:
         if device0 == 'cuda':
             if not torch.cuda.is_available(): raise ValueError("Cannot use 'cuda' as device, unavailable!")
             device = f'cuda:{local_rank}'
-            # Make the rank's GPU the current device: object collectives (gather_object, broadcast_object_list) place
-            # their tensors on torch.cuda.current_device(), and any bare 'cuda' would otherwise mean cuda:0 on every rank:
+
+            # Set the rank's GPU to the current device:
             torch.cuda.set_device(device)
+            # (object collectives like gather_object and broadcast_object_list, place their tensors on torch.cuda.current_device(), and any bare 'cuda' would otherwise mean cuda:0 on every rank)
+
             init_process_group(backend='nccl', device_id=torch.device(device))
         elif device0 == 'cpu':
             device = 'cpu'
