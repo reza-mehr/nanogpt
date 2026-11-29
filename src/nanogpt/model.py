@@ -30,9 +30,10 @@ from torch.nn import functional as F
 
 from nanogpt.config import ModelConfig
 from nanogpt.registry import MODELS
+from nanogpt.gpt2 import GPT2           # noqa: F401
 from nanogpt.utils import sample_logits
 from nanogpt.kv_cache import KVCache
-from nanogpt.utils import build_rope_cos_sin, apply_rope, expand_kv, region
+from nanogpt.utils import build_rope_cos_sin, apply_rope, expand_kv, region, get_param_count
 
 #%% Common interface to build models:
 
@@ -506,14 +507,14 @@ class GPT(nn.Module):
         super().__init__()
         self.cfg = cfg
 
-        self.token_embedding_table = nn.Embedding(cfg.vocab_size, cfg.n_embed)
+        self.token_embedding_table = nn.Embedding(cfg.vocab_size_padded, cfg.n_embed)
         if cfg.pos_embed=='learned':            # construct positional embedding table
             self.position_embedding_table = nn.Embedding(cfg.block_size, cfg.n_embed)
         else:
             self.position_embedding_table = None
         self.blocks = nn.ModuleList( [ Block(cfg, bind) for bind in range(cfg.n_blocks) ] )
         self.ln = nn.LayerNorm(cfg.n_embed) if cfg.ln_torch else LayerNorm(cfg.n_embed)
-        self.lm_head = nn.Linear(cfg.n_embed, cfg.vocab_size)
+        self.lm_head = nn.Linear(cfg.n_embed, cfg.vocab_size_padded)
 
 
     def forward(self, idx: torch.Tensor, targets: torch.Tensor | None = None, cache: KVCache | None = None):
@@ -531,7 +532,7 @@ class GPT(nn.Module):
 
         Returns
         -------
-        logits (B, T, vocab_size): tensor
+        logits (B, T, vocab_size_padded): tensor
             Logits corresponding to the token space.
         loss: tensor
             Loss value. None if 'targets' is None.
@@ -565,7 +566,7 @@ class GPT(nn.Module):
         with region('layernorm'):
             x = self.ln(x)                              # (B, T, n_embed)
         with region('lm_head'):
-            logits = self.lm_head(x)                    # (B, T, n_embed) -> (B, T, vocab_size)
+            logits = self.lm_head(x)                    # (B, T, n_embed) -> (B, T, vocab_size_padded)
         if targets is None: return logits, None
 
         # Compute the loss:
@@ -580,7 +581,7 @@ class GPT(nn.Module):
 
 
     @torch.inference_mode()
-    def generate(self, idx: torch.Tensor, new_tokens: int, temperature: float = 1.0, top_k: int | None = None, use_cache: bool = True, cache: KVCache | None = None):
+    def generate(self, idx: torch.Tensor, new_tokens: int, temperature: float = 1.0, topk: int | None = None, use_cache: bool = True, cache: KVCache | None = None):
         '''
         Function to generate a batch of token indices given an input batch of token indices.
         Training mode is disabled and restored and gradients are not computed in this method.
@@ -593,8 +594,8 @@ class GPT(nn.Module):
             Number of token indices to generate.
         temperature: float, optional
             Divides the logits before softmax. Values < 1 sharpen the distribution, values > 1 flatten it, and 0 gives greedy (argmax) decoding. The default is 1.0, in which case the distribution is unaltered.
-        top_k: int, optional
-            Keep only the top_k most likely tokens; top_k=1 gives greedy decoding. The default is None, in which case all tokens are kept.
+        topk: int, optional
+            Keep only the topk most likely tokens; topk=1 gives greedy decoding. The default is None, in which case all tokens are kept.
         use_cache: bool, optional
             If True, use key-value caching. The default is True.
         cache: KVCache, optional
@@ -612,15 +613,15 @@ class GPT(nn.Module):
 
         try:
             # Generate the new tokens:
-            if use_cache: idx_new = self._generate_cached(idx, new_tokens, temperature, top_k, cache)
-            else: idx_new = self._generate(idx, new_tokens, temperature, top_k)
+            if use_cache: idx_new = self._generate_cached(idx, new_tokens, temperature, topk, cache)
+            else: idx_new = self._generate(idx, new_tokens, temperature, topk)
         finally:
             if train_mode: self.train()                             # revert to original training mode
 
         return idx_new
 
 
-    def _generate(self, idx: torch.Tensor, new_tokens: int, temperature: float, top_k: int | None):
+    def _generate(self, idx: torch.Tensor, new_tokens: int, temperature: float, topk: int | None):
         '''
         Function to generate a batch of token indices given an input batch of token indices.
 
@@ -632,8 +633,8 @@ class GPT(nn.Module):
             Number of token indices to generate.
         temperature: float
             Divides the logits before softmax. Values < 1 sharpen the distribution, values > 1 flatten it, and 0 gives greedy (argmax) decoding.
-        top_k: int
-            Keep only the top_k most likely tokens; top_k=1 gives greedy decoding.
+        topk: int
+            Keep only the topk most likely tokens; topk=1 gives greedy decoding.
 
         Returns
         -------
@@ -643,20 +644,21 @@ class GPT(nn.Module):
         '''
         # Attributes:
         block_size = self.cfg.block_size
+        vocab_size = self.cfg.vocab_size
 
         # Loop over new tokens to be generated:
         for _ in range(new_tokens):
             idx_cond = idx[:, -block_size:]                     # limit to context size (last 'block_size' tokens)
-            logits, _ = self(idx_cond)                          # forward pass: (B, T, vocab_size)
+            logits, _ = self(idx_cond)                          # forward pass: (B, T, vocab_size_padded)
             with region('sample'):
-                idx_next = sample_logits(logits[:, -1, :],
-                                         temperature, top_k)    # sample new tokens: (B, vocab_size) -> (B, 1)
+                idx_next = sample_logits(logits[:, -1, :vocab_size],
+                                         temperature, topk)     # sample new tokens: (B, vocab_size) -> (B, 1)
                 idx = torch.cat((idx, idx_next), dim=1)         # (B, T+1)
 
         return idx
 
 
-    def _generate_cached(self, idx: torch.Tensor, new_tokens: int, temperature: float, top_k: int | None, cache: KVCache | None = None):
+    def _generate_cached(self, idx: torch.Tensor, new_tokens: int, temperature: float, topk: int | None, cache: KVCache | None = None):
         '''
         Function to generate a batch of token indices given an input batch of token indices.
 
@@ -668,8 +670,8 @@ class GPT(nn.Module):
             Number of token indices to generate.
         temperature: float
             Divides the logits before softmax. Values < 1 sharpen the distribution, values > 1 flatten it, and 0 gives greedy (argmax) decoding.
-        top_k: int
-            Keep only the top_k most likely tokens; top_k=1 gives greedy decoding.
+        topk: int
+            Keep only the topk most likely tokens; topk=1 gives greedy decoding.
         cache: KVCache, optional
             Key-value cache. The default is None in which case, a new cache will be constructed.
             Ensure that the cache parameters match the model and input batch size.
@@ -702,13 +704,29 @@ class GPT(nn.Module):
         # Loop over new tokens to be generated:
         for i in range(new_tokens):
             with region('sample'):
-                idx_next = sample_logits(logits[:, -1, :],
-                                         temperature, top_k)    # sample new tokens: (B, vocab_size) -> (B, 1)
+                idx_next = sample_logits(logits[:, -1, :cfg.vocab_size],
+                                         temperature, topk)    # sample new tokens: (B, vocab_size) -> (B, 1)
                 idx = torch.cat([idx, idx_next], dim=1)
             if i < new_tokens - 1:
                 logits, _ = self(idx_next, cache=cache)         # decode: one token
 
         return idx
+
+
+    def get_flops_per_token(self, T):
+        '''Function to get the number of FLOPs per token as 6 * N + 12 * L * T * d.'''
+
+        # Attributes:
+        cfg = self.cfg
+        L, d = cfg.n_blocks, cfg.head_num * cfg.head_size
+
+        # Parameter count:
+        N = get_param_count(self, trainable_only=False)
+        N -= self.token_embedding_table.weight.numel()  # exclude token embedding table (lookup, no matmul)
+        if cfg.pos_embed=='learned':                    # exclude positional embedding table (lookup, no matmul)
+            N -= self.position_embedding_table.weight.numel()
+
+        return 6 * N + 12 * L * T * d
 
 
 #%% Bigram model:
@@ -734,8 +752,8 @@ class BigramLanguageModel(nn.Module):
         super().__init__()
         self.cfg = cfg
 
-        n_embed = cfg.vocab_size            # to produce distribution over tokens in Bigram model
-        self.token_embedding_table = nn.Embedding(cfg.vocab_size, n_embed)
+        n_embed = cfg.vocab_size_padded     # to produce distribution over tokens in Bigram model
+        self.token_embedding_table = nn.Embedding(cfg.vocab_size, n_embed)  # maps token indices to padded embedding space
 
 
     def forward(self, idx: torch.Tensor, targets: torch.Tensor | None = None):
@@ -751,28 +769,28 @@ class BigramLanguageModel(nn.Module):
 
         Returns
         -------
-        logits (B, T, vocab_size): tensor
+        logits (B, T, vocab_size_padded): tensor
             Logits corresponding to the input.
         loss: tensor
             Loss value. None if 'targets' is None.
 
         '''
         # Forward pass:
-        logits = self.token_embedding_table(idx)    # (B, T) -> (B, T, vocab_size)
+        logits = self.token_embedding_table(idx)    # (B, T) -> (B, T, vocab_size_padded)
         if targets is None: return logits, None
 
         # Loss computation:
-        B, T, vocab_size = logits.shape
-        logits = logits.view(B * T, vocab_size)
+        B, T, vocab_size_padded = logits.shape
+        logits = logits.view(B * T, vocab_size_padded)
         targets = targets.view(B * T)
         loss = F.cross_entropy(logits, targets)
-        logits = logits.view(B, T, vocab_size)
+        logits = logits.view(B, T, vocab_size_padded)
 
         return logits, loss
 
 
     @torch.inference_mode()
-    def generate(self, idx: torch.Tensor, new_tokens: int, temperature: float = 1.0, top_k: int | None = None, use_cache: bool = True, cache: KVCache | None = None):
+    def generate(self, idx: torch.Tensor, new_tokens: int, temperature: float = 1.0, topk: int | None = None, use_cache: bool = True, cache: KVCache | None = None):
         '''
         Function to generate a batch of token indices given an input batch of token indices.
 
@@ -784,8 +802,8 @@ class BigramLanguageModel(nn.Module):
             Number of token indices to generate.
         temperature: float, optional
             Divides the logits before softmax. Values < 1 sharpen the distribution, values > 1 flatten it, and 0 gives greedy (argmax) decoding. The default is 1.0, in which case the distribution is unaltered.
-        top_k: int, optional
-            Keep only the top_k most likely tokens; top_k=1 gives greedy decoding. The default is None, in which case all tokens are kept.
+        topk: int, optional
+            Keep only the topk most likely tokens; topk=1 gives greedy decoding. The default is None, in which case all tokens are kept.
         use_cache, cache: are required for API consistency and are not used in this method.
 
         Returns
@@ -794,17 +812,26 @@ class BigramLanguageModel(nn.Module):
             Token indices.
 
         '''
+        # Attributes:
+        vocab_size = self.cfg.vocab_size
+
         # Disable training mode for inference:
         train_mode = self.training
         self.eval()
 
         # Loop over new tokens to be generated:
         for _ in range(new_tokens):
-            logits, _ = self(idx)                               # (B, T) -> (B, T, vocab_size)
-            idx_next = sample_logits(logits[:, -1, :],
-                                     temperature, top_k)        # sample new tokens: (B, vocab_size) -> (B, 1)
+            logits, _ = self(idx)                               # (B, T) -> (B, T, vocab_size_padded)
+            idx_next = sample_logits(logits[:, -1, :vocab_size],
+                                     temperature, topk)         # sample new tokens: (B, vocab_size) -> (B, 1)
             idx = torch.cat((idx, idx_next), dim=1)             # (B, T+1)
 
         if train_mode: self.train()                             # revert to original training mode
 
         return idx
+
+
+    def get_flops_per_token(self, T=None):
+        '''Function to get the number of FLOPs per token. Not applicable and is kept for API consistency.'''
+        return 0
+

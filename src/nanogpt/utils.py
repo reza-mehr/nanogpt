@@ -3,6 +3,10 @@
 
 from contextlib import contextmanager, nullcontext
 import copy
+import csv
+import re
+from functools import lru_cache
+from pathlib import Path
 
 import torch
 from torch.nn import functional as F
@@ -14,9 +18,12 @@ from torch.profiler import record_function
 # Device synchronized at region boundaries (None disables the labels):
 _REGIONS_DEVICE: str | None = None
 
+PEAK_FLOPS_CSV = Path(__file__).with_name('peak_flops.csv')
+PRECISIONS = ('fp32', 'tf32', 'bf16', 'fp16')
+
 #%% Model utility functions:
 
-def sample_logits(logits: torch.Tensor, temperature=1.0, top_k=None):
+def sample_logits(logits: torch.Tensor, temperature=1.0, topk=None):
     '''
     Function to sample one new token per sequence from the logits.
 
@@ -25,11 +32,9 @@ def sample_logits(logits: torch.Tensor, temperature=1.0, top_k=None):
     logits (B, vocab_size): tensor
         Logits of the last position for each sequence in the batch.
     temperature: float, optional
-        Divides the logits before softmax. Values < 1 sharpen the distribution, values > 1 flatten it, and 0 gives greedy (argmax) decoding.
-        The default is 1.0, in which case the distribution is unaltered.
-    top_k: int, optional
-        Keep only the top_k most likely tokens; top_k=1 gives greedy decoding.
-        The default is None, in which case all tokens are kept.
+        Divides the logits before softmax. Values < 1 sharpen the distribution, values > 1 flatten it, and 0 gives greedy (argmax) decoding. The default is 1.0, in which case the distribution is unaltered.
+    topk: int, optional
+        Keep only the topk most likely tokens; topk=1 gives greedy decoding. The default is None, in which case all tokens are kept.
 
     Returns
     -------
@@ -39,25 +44,23 @@ def sample_logits(logits: torch.Tensor, temperature=1.0, top_k=None):
     Raises
     ------
     ValueError
-        If temperature < 0 or top_k < 1.
+        If temperature < 0 or topk < 1.
 
     '''
-    # Validate inputs:
-    if temperature < 0:
-        raise ValueError(f"'temperature' must be >= 0, got {temperature}")
-    if top_k is not None and top_k < 1:
-        raise ValueError(f"'top_k' must be >= 1 or None, got {top_k}")
+    # Error handling:
+    if temperature < 0: raise ValueError(f"'temperature' must be >= 0, got {temperature}")
+    if topk is not None and topk < 1: raise ValueError(f"'topk' must be >= 1 or None, got {topk}")
 
     # Greedy decoding:
-    if temperature == 0 or top_k == 1:
+    if temperature == 0 or topk == 1:
         return torch.argmax(logits, dim=-1, keepdim=True)               # (B, 1)
 
     # Scale the logits by temperature (not in place, so the caller's tensor is untouched):
     logits = logits / temperature
 
     # Assign '-inf' to all logits outside the top_k:
-    if top_k is not None and top_k < logits.size(-1):
-        kth_largest = torch.topk(logits, top_k, dim=-1).values[:, -1:]  # (B, 1)
+    if topk is not None and topk < logits.size(-1):
+        kth_largest = torch.topk(logits, topk, dim=-1).values[:, -1:]  # (B, 1)
         logits = torch.where(logits >= kth_largest, logits, float('-inf'))
 
     # Probability distribution over tokens:
@@ -235,19 +238,61 @@ def prepare_for_inference(model: nn.Module, mode: str):
     raise ValueError(f'Unknown precision mode: {mode}')
 
 
+@contextmanager
+def _matmul_precision_ctx(precision):
+    '''Function to set the 'matmul_precision' and switch back the global state when done.'''
+    global_state = torch.backends.cuda.matmul.fp32_precision        # current global state
+    torch.backends.cuda.matmul.fp32_precision = precision
+    try:
+        yield
+    finally:
+        torch.backends.cuda.matmul.fp32_precision = global_state    # restore the previous global state
+
+
+def matmul_precision_ctx(cfg):
+    '''Function to construct context manager to set matmul precision.'''
+
+    # Error handling:
+    if not cfg.device == 'cuda': return nullcontext()
+    if not torch.cuda.is_available(): raise ValueError("'cuda' device unavailable!")
+
+    cuda_capab = torch.cuda.get_device_capability()
+    if cfg.matmul_precision == 'tf32' and cuda_capab < (8, 0):
+        raise ValueError(f"'{cfg.matmul_precision}' unavailable for your CUDA capability: {cuda_capab} < (8, 0)")
+
+    precision = 'ieee' if cfg.matmul_precision == 'fp32' else 'tf32'
+    return _matmul_precision_ctx(precision)
+
+
 #%% General utility functions:
 
-def get_param_count(model: nn.Module):
-    '''Function to return the total number of trainable parameters in the 'model'.'''
-    return sum(p.numel() for p in model.parameters() if p.requires_grad)
+def get_param_count(model: nn.Module, trainable_only: bool = True):
+    '''
+    Function to count the total number of parameters in the 'model'.
+
+    Parameters
+    ----------
+    model: nn.Module
+        Model to count its parameters.
+    trainable_only: bool, optional
+        Count only trainable parameters if True. The default is True.
+
+    Returns
+    -------
+    count: int
+        Total number of parameters.
+
+    '''
+    if trainable_only: return sum(p.numel() for p in model.parameters() if p.requires_grad)
+    else: return sum(p.numel() for p in model.parameters())
 
 
 #%% Profiler region utilities:
 
 def sync_device(device: str) -> None:
     '''Function to ensure that the tasks are measured and not the queue time.'''
-    if device == 'cuda':
-        torch.cuda.synchronize()
+    if device.startswith('cuda'):           # 'cuda' or 'cuda:<index>', e.g. a DDP rank's GPU
+        torch.cuda.synchronize(device)
     elif device == 'mps':
         torch.mps.synchronize()
 
@@ -271,3 +316,72 @@ def region(name: str):
     '''Function to return a profiler label for a code region, or a no-op context when labels are disabled.'''
     return nullcontext() if _REGIONS_DEVICE is None else _synced_region(name, _REGIONS_DEVICE)
 
+#%% Peak FLOPs utilities for different devices:
+
+@lru_cache
+def _load_table(path: Path) -> dict[str, dict[str, str]]:
+    '''Function to read the peak-FLOPs table keyed by device pattern.'''
+    with open(path, newline='') as f:
+        return {row['device']: row for row in csv.DictReader(f)}
+
+
+def get_device_name(device: str | torch.device) -> str:
+    '''
+    Function to get the name used to look up a device in the peak-FLOPs table.
+
+    Parameters
+    ----------
+    device: str or torch.device
+        Device such as 'cuda', 'cuda:1', 'mps', or 'cpu'.
+
+    Returns
+    -------
+    device: string
+        Full CUDA device name (e.g., 'NVIDIA A100-SXM4-80GB'), otherwise 'mps' or 'cpu'.
+
+    '''
+    device = torch.device(device)
+    if device.type == 'cuda':
+        return torch.cuda.get_device_name(device)
+    return device.type
+
+
+def get_peak_flops(device: str, precision: str, path: Path = PEAK_FLOPS_CSV) -> float:
+    '''
+    Function to look up the dense peak FLOP/s of a device at a given precision.
+
+    Parameters
+    ----------
+    device: string
+        Torch device, e.g. 'cuda', 'cuda:1', 'mps', or 'cpu'. Resolved to a hardware name via get_device_name().
+    precision: str
+        One of 'fp32', 'tf32', 'bf16', 'fp16'.
+    path: Path, optional
+        Path to the peak-FLOPs CSV table.
+
+    Returns
+    -------
+    float
+        Peak throughput in FLOP/s (not TFLOP/s).
+
+    Raises
+    ------
+    ValueError
+        If the precision is unknown or unsupported by the matched device.
+    KeyError
+        If no table entry matches the device name.
+
+    '''
+    device_name = get_device_name(device)       # map to GPU name for 'cuda' devices
+    if precision not in PRECISIONS: raise ValueError(f"Unknown precision {precision!r}; options: {PRECISIONS}")
+    table = _load_table(path)
+
+    # Longest pattern first so 'H100 PCIe' wins over 'H100', word boundaries keep 'L4' off 'L40S' and 'A10' off 'A10G':
+    for key in sorted(table, key=len, reverse=True):
+        if re.search(rf'\b{re.escape(key)}\b', device_name, flags=re.IGNORECASE):
+            value = table[key][precision]
+            if not value:
+                raise ValueError(f"{key} has no {precision} entry in the peak-FLOPs table")
+            return float(value) * 1e12
+
+    raise KeyError(f"Device not in peak-FLOPs table: {device!r}.")

@@ -1,27 +1,30 @@
 
+'''
+This file contains model tests that ensure expected shapes, uniform initialization, optimization behavior, and causality of the language model.
+
+'''
+
 #%% Imports:
 
 import pytest
 import torch
 import math
+from dataclasses import replace
 
-from nanogpt.config import ModelConfig
+from nanogpt.config import ModelConfig, small_cfg
 from nanogpt.model import build_model
-from nanogpt.utils import autocast_ctx, prepare_for_inference, get_param_count
-
-'''
-This file contains model tests that ensure expected shapes, uniform initialization, optimization behavior, and causality of the language model.
-
-'''
+from nanogpt.utils import autocast_ctx, matmul_precision_ctx, prepare_for_inference, get_param_count
 
 #%% Configuration setup for tests:
 
 # Model architecture parameters:
 B, T, VOCAB, N_EMBED, HEAD_SIZE = 4, 11, 18, 16, 8
 
-def tiny_model(name, kv_head_num=None, pos_embed='learned'):
+def tiny_model(name, kv_head_num=None, pos_embed='learned', vocab_multiple=1):
     '''Function to construct a tiny model to run tests on.'''
-    cfg = ModelConfig(name=name, vocab_size=VOCAB, block_size=T, n_embed=N_EMBED, head_num=4, kv_head_num=kv_head_num, head_size=HEAD_SIZE, n_blocks=2, pos_embed=pos_embed, dropout=0.)       # set dropout to 0 to permit overfitting in one of the tests below
+    head_num = 2 if name=='gpt2' else 4         # N_EMBED = head_num * HEAD_SIZE for 'gpt2' model
+    cfg = ModelConfig(name=name, vocab_size=VOCAB, pad_vocab_to_multiple=vocab_multiple, block_size=T, n_embed=N_EMBED, head_num=head_num, kv_head_num=kv_head_num, head_size=HEAD_SIZE, n_blocks=2, pos_embed=pos_embed,
+                      dropout=0.)       # dropout=0 to permit overfitting in 'test_overfit'
     torch.manual_seed(0)
     return build_model(cfg)
 
@@ -33,38 +36,52 @@ def kv_head_num(request):
 def pos_embed(request):
     return request.param
 
+@pytest.fixture(params=[1, 16])
+def vocab_multiple(request):
+    return request.param
+
+#%% Weight tying tests:
+
+def test_weight_tie_gpt2(vocab_multiple):
+    '''Function to test that the weights at embedding and final projection layers are tied.'''
+    model = tiny_model('gpt2', vocab_multiple=vocab_multiple)
+    assert model.transformer.wte.weight.shape == model.lm_head.weight.shape
+    assert model.transformer.wte.weight.data_ptr() == model.lm_head.weight.data_ptr()
+
 #%% Shape tests:
 
 @pytest.mark.parametrize('name', ['bigram', 'gpt'])
-def test_forward_shapes(name, kv_head_num, pos_embed):
+def test_forward_shapes(name, kv_head_num, pos_embed, vocab_multiple):
     '''Function to test the forward function output shapes.'''
 
-    model = tiny_model(name, kv_head_num, pos_embed)
+    model = tiny_model(name, kv_head_num, pos_embed, vocab_multiple)
+    vocab_size_padded = model.cfg.vocab_size_padded
     idx = torch.randint(0, VOCAB, (B, T))
 
-    logits, loss = model(idx, targets=None)         # no targets, no loss
-    assert logits.shape == (B, T, VOCAB)
+    logits, loss = model(idx, targets=None)             # no targets, no loss
+    assert logits.shape == (B, T, vocab_size_padded)    # logits must included padded vocabulary
     assert loss is None
 
-    logits, loss = model(idx, targets=idx)          # with targets
+    logits, loss = model(idx, targets=idx)              # with targets
     assert loss.dim() == 0
     assert torch.isfinite(loss)
 
 
 @pytest.mark.parametrize('name', ['bigram', 'gpt'])
-def test_generate_shapes(name):
+def test_generate_shapes(name, vocab_multiple):
     '''Function to test the generate function output shape.'''
 
-    model = tiny_model(name)
+    model = tiny_model(name, vocab_multiple=vocab_multiple)
     idx = torch.zeros((1, 1), dtype=torch.long)
 
     new_tokens = 10
     out = model.generate(idx, new_tokens, use_cache=False)
     assert out.shape == (1, 1+new_tokens)
+    assert (out < VOCAB).all()          # generated token ids must be confined to 'VOCAB' regardless of padding
 
 #%% Initialization test:
 
-@pytest.mark.parametrize('name', ['bigram', 'gpt'])
+@pytest.mark.parametrize('name', ['bigram', 'gpt', 'gpt2'])
 def test_uniform_loss(name):
     '''Function to test that the initial model predictions are near uniform.'''
 
@@ -156,6 +173,42 @@ def test_no_leakage_across_batch(kv_head_num):
 
 #%% Mixed-precision compute test:
 
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='needs CUDA')
+def test_tf32():
+    '''Function to test that tensor core operations take effect on GPU by checking the matmul error with respect to float64 ground truth.'''
+
+    # Skip if tensor core capability unavailable:
+    if torch.cuda.get_device_capability() < (8, 0):
+        pytest.skip("Skipped since tensor core capability unavailable for the current GPU.")
+
+    # Store global state to validate restoration:
+    global_state = torch.backends.cuda.matmul.fp32_precision
+
+    # Ground truth matmul in 'float64':
+    torch.manual_seed(0)
+    a = torch.randn((4096, 4096), dtype=torch.float64, device='cuda')
+    b = torch.randn((4096, 4096), dtype=torch.float64, device='cuda')
+    c_true = a @ b
+
+    # Same matmul in 'fp32':
+    cfg = replace(small_cfg, device='cuda', matmul_precision='fp32')
+    with matmul_precision_ctx(cfg):
+        a, b = a.to(torch.float32), b.to(torch.float32)
+        c_fp32 = a @ b
+        assert torch.norm(c_fp32 - c_true) / torch.norm(c_true) < 1e-5
+        assert torch.backends.cuda.matmul.fp32_precision == 'ieee'
+    assert torch.backends.cuda.matmul.fp32_precision == global_state
+
+    # Same matmul in 'tf32':
+    cfg = replace(cfg, matmul_precision='tf32')
+    with matmul_precision_ctx(cfg):
+        c_tf32 = a @ b
+        assert 1e-5 < torch.norm(c_tf32 - c_true) / torch.norm(c_true) < 1e-3
+        assert torch.backends.cuda.matmul.fp32_precision == 'tf32'
+    assert torch.backends.cuda.matmul.fp32_precision == global_state
+
+
 @pytest.mark.parametrize('dtype', ['mixed_bf16', 'bf16'])
 def test_bf16_forward_close_to_fp32(dtype):
     '''Function to ensure that the 'bf16' precision on full cast or forward pass are close to 'fp32'.'''
@@ -202,6 +255,20 @@ def test_bf16_cast_leaves_original_untouched():
     assert all(p.dtype == torch.bfloat16 for p in cast.parameters())
     for k, v in model.state_dict().items():
         assert v.dtype == before[k].dtype and torch.equal(v, before[k])
+
+
+#%% Compile test:
+
+def test_compiled_model():
+    '''Function to test that the original and compiled forward passes return consistent logits.'''
+    device = 'cpu'
+    model = tiny_model('gpt2').to(device)
+    model_compiled = torch.compile(model, mode='default').to(device)
+    idx = torch.randint(0, VOCAB, (B, T), device=device)
+
+    logits, _ = model(idx)
+    logits_compiled, _ = model_compiled(idx)
+    torch.testing.assert_close(logits, logits_compiled, atol=1e-6, rtol=0)      # max diff measured at 1e-07
 
 
 #%% Generation test:

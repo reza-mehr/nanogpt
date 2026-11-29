@@ -3,15 +3,15 @@
 # benchmarks and profiles of the larger model, then the quality ablations (GQA, RoPE, learning rate, schedule).
 #
 # Laptop check first (minutes, tiny settings, same commands):
-#     bash scripts/reproduce.sh smoke
+#     bash scripts/reproduce_nanogpt.sh smoke
 #
 # Rented GPU (A100 80 GB; on a 40 GB card, halve the benchmark batch size below):
-#     bash scripts/reproduce.sh full
+#     bash scripts/reproduce_nanogpt.sh full
 #
 # Everything except the ablations (the longest part):
-#     bash scripts/reproduce.sh full skip-ablations
+#     bash scripts/reproduce_nanogpt.sh full skip-ablations
 #
-# Everything is logged to logs/reproduce_<mode>_<timestamp>.log; results land in runs/ and results/.
+# Everything is logged to logs/reproduce_nanogpt_<mode>_<timestamp>.log; results land in runs/nanogpt_<mode>/ and results/nanogpt_<mode>/.
 
 set -eo pipefail                                # no -u: empty arrays fail under macOS bash 3.2
 
@@ -20,9 +20,9 @@ set -eo pipefail                                # no -u: empty arrays fail under
 MODE="${1:-smoke}"                              # 'smoke' (laptop) or 'full' (GPU)
 ABLATIONS="${2:-run}"                           # 'run' or 'skip-ablations'
 STAMP="$(date +%Y-%m-%d_%H-%M-%S)"
-RUNS="runs/${MODE}"                             # parent folder for the training runs
-RESULTS="results/${MODE}"                       # parent folder for benchmarks and profiles
-SHAKES_DIR='data/tinyshakespeare'
+RUNS="runs/nanogpt_${MODE}"                     # parent folder for the training runs
+RESULTS="results/nanogpt_${MODE}"               # parent folder for benchmarks and profiles
+SHAKES_DIR='data/tinyshakespeare_char'
 STORIES_VOCAB=50257                             # synthetic vocabulary for benchmarks; match the TinyStories tokenizer
 
 if [[ "${MODE}" == 'smoke' ]]; then
@@ -30,7 +30,7 @@ if [[ "${MODE}" == 'smoke' ]]; then
     STORIES_DIR='data/tinystories_smoke'
     STORIES_PREP_ARGS=(--max-stories 2000)
     # Training: a few steps, small batches and contexts so the larger preset runs on a laptop:
-    TRAIN_ARGS=(--max-iters 20 --eval-interval 10 --ckpt-interval 10 --eval-iters 2 --lr-warmup-iters 5)
+    TRAIN_ARGS=(--max-iters 20 --eval-interval 10 --ckpt-freq 1 --eval-iters 2 --lr-warmup-iters 5)
     STORIES_ARGS=(--batch-size 4 --model.block-size 64)
     GEN_TOKENS=40
     # Benchmarks and profiles: one trial at two short lengths:
@@ -54,7 +54,7 @@ elif [[ "${MODE}" == 'full' ]]; then
     GEN_BENCH_ARGS=(--prompt-lens 128 512)
     PROF_ARGS=(--block-sizes 512)
     # Ablations: shorter runs (3k steps, ~98M tokens each) with denser evaluation; checkpoint only at the end:
-    ABL_ARGS=(--max-iters 3000 --eval-interval 250 --ckpt-interval 3000)
+    ABL_ARGS=(--max-iters 3000 --eval-interval 250 --ckpt-freq 12)
     SEEDS=(0 1 2)
 else
     echo "Unknown mode '${MODE}'; use 'smoke' or 'full'." >&2
@@ -63,7 +63,7 @@ fi
 
 rm -rf "${RUNS}" "${RESULTS}"                               # start clean; earlier logs and tarballs are kept
 mkdir -p logs
-exec > >(tee "logs/reproduce_${MODE}_${STAMP}.log") 2>&1    # log everything, still print to the terminal
+exec > >(tee "logs/reproduce_nanogpt_${MODE}_${STAMP}.log") 2>&1    # log everything, still print to the terminal
 
 step() { echo; echo "=== $(date +%H:%M:%S) | $* ==="; }
 
@@ -81,13 +81,13 @@ else
     uv run pytest -m 'not smoke'                            # unit tests only; the smoke tests ran on the laptop
 fi
 
-#%% Data (skipped when the splits already exist; each mode has its own TinyStories folder):
+#%% Data (skipped when meta.json exists, which the prepare scripts write last; each mode has its own TinyStories folder):
 
 step 'Prepare TinyShakespeare'
-[[ -f "${SHAKES_DIR}/train.bin" ]] || uv run scripts/prepare_tinyshakespeare.py
+[[ -f "${SHAKES_DIR}/meta.json" ]] || uv run scripts/prepare_tinyshakespeare.py --tokenizer char --out-dir "${SHAKES_DIR}"
 
 step 'Prepare TinyStories'
-[[ -f "${STORIES_DIR}/train.bin" ]] || uv run scripts/prepare_tinystories.py --out-dir "${STORIES_DIR}" "${STORIES_PREP_ARGS[@]}"
+[[ -f "${STORIES_DIR}/meta.json" ]] || uv run scripts/prepare_tinystories.py --out-dir "${STORIES_DIR}" "${STORIES_PREP_ARGS[@]}"
 
 #%% Training and generation:
 
@@ -182,6 +182,6 @@ fi
 
 step 'Bundle outputs'
 # model.pt (inference-only) is kept for generation; the training checkpoints are only needed to resume:
-tar --exclude='latest.pt' --exclude='best.pt' -czf "outputs_${MODE}_${STAMP}.tar.gz" "${RUNS}" "${RESULTS}" logs
-ls -lh "outputs_${MODE}_${STAMP}.tar.gz"
-echo "Done. Copy outputs_${MODE}_${STAMP}.tar.gz off the machine before destroying it."
+tar --exclude='latest.pt' --exclude='best.pt' -czf "outputs_nanogpt_${MODE}_${STAMP}.tar.gz" "${RUNS}" "${RESULTS}" logs
+ls -lh "outputs_nanogpt_${MODE}_${STAMP}.tar.gz"
+echo "Done. Copy outputs_nanogpt_${MODE}_${STAMP}.tar.gz off the machine before destroying it."

@@ -151,8 +151,13 @@ class CharTokenizer(Tokenizer):
 class GPT2Tokenizer(Tokenizer):
     '''Class to implement GPT-2 byte-pair encoding (BPE) tokenizer (tiktoken).'''
 
-    def __init__(self):
+    def __init__(self, text=None):
         '''
+        Parameters
+        ----------
+        text: None
+            Unused parameter to unify tokenizer interfaces.
+
         Attributes
         ----------
         enc: tiktoken.get_encoding instance
@@ -170,6 +175,9 @@ class GPT2Tokenizer(Tokenizer):
 
     def encode(self, s: str) -> list[int]:
         return self.enc.encode_ordinary(s)       # ignores special-token syntax in the text
+
+    def encode_batch(self, batch: list, num_threads: int = 1) -> list[list[int]]:
+        return self.enc.encode_ordinary_batch(batch, num_threads=num_threads)
 
     def decode(self, ids: list[int]) -> str:
         return self.enc.decode(ids)
