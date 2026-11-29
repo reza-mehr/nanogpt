@@ -249,7 +249,6 @@ All three failures came from paths the laptop tests (CPU, gloo, few cores, tiny 
 - **Measure OpenAI's GPT-2 124M val loss** on the same val split, for a like-for-like baseline.
 - **Profile compute/communication overlap** under DDP, for both compile orders.
 - **Check recompiles from the gradient-sync toggle on 2 GPUs.**
-- **Record the dataset config** (`sample-10BT`) in the tokenized data's `meta.json`, next to the repo id and revision.
 
 ## Usage
 
