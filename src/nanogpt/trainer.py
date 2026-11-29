@@ -141,16 +141,21 @@ def train(cfg: TrainConfig, train_data: TokenSplit, val_data: TokenSplit, tokeni
                 evaluate_and_save(cfg, model, optim, step, train_data, val_data, lr, grad_norm, state, ddp, hellaswag_dps)
 
                 # Emulate a crash for testing checkpoints:
-                if stop_after is not None and step == stop_after: return model, state.best_val
+                if stop_after is not None and step == stop_after:
+                    if ddp.is_active: dist.barrier()    # wait for all ranks before finally tear-down
+                    return model, state.best_val
+
+            # No rank should close the process group while another still has collectives in flight:
+            if ddp.is_active: dist.barrier()
 
     finally:
-        ddp.teardown()                              # tear-down DDP process group
-        if writer is not None: writer.close()       # flush event files, even on crash or early return
+        ddp.teardown()                                  # tear-down DDP process group
+        if writer is not None: writer.close()           # flush event files, even on crash or early return
 
     # Records of the completed run:
     if ddp.is_main:
         write_run_report(cfg, model, state)
-        write_inference_model(cfg, state)
+        write_inference_ckpt(cfg, state)
 
     return model, state.best_val
 
@@ -633,10 +638,9 @@ def samples_section(cfg: TrainConfig, model: nn.Module, state: RunState, step: i
         return f'{header}\n\nSampling failed: `{err!r}`'
 
 
-def write_inference_model(cfg: TrainConfig, state: RunState):
+def write_inference_ckpt(cfg: TrainConfig, state: RunState):
     '''
     Function to export best.pt as model.pt, an inference-only checkpoint, and check that it reproduces best.pt.
-
     A failed check raises, so a bad export stops the run on the training machine rather than surfacing later.
 
     Parameters
