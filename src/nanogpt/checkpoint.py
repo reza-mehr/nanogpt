@@ -16,7 +16,7 @@ import torch
 from torch import nn
 from torch.optim import Optimizer
 
-from nanogpt.config import TrainConfig, ModelConfig
+from nanogpt.config import TrainConfig, cfg_from_dict
 from nanogpt.distributed import DDPInfo
 from nanogpt.model import build_model
 from nanogpt.tokenizers import Tokenizer, build_tokenizer
@@ -220,10 +220,10 @@ def load_model_tokenizer(path: Path, device: str) -> tuple[nn.Module, Tokenizer,
 
     '''
     ckpt = torch.load(path, map_location=device, weights_only=False)
-    model = build_model(ModelConfig(**ckpt['cfg']['model']))
+    cfg = cfg_from_dict(TrainConfig, ckpt['cfg'])
+    model = build_model(cfg.model)
     model.load_state_dict(ckpt['model'])
     tok = build_tokenizer(ckpt['tokenizer'])
-    cfg = TrainConfig.from_dict(ckpt['cfg'])
 
     return model.to(device).eval(), tok, cfg
 

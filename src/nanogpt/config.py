@@ -191,6 +191,7 @@ class TrainConfig:
 
         if self.lr_schedule == 'cosine' and not (0 < self.lr_warmup_iters < self.max_iters):
             raise ValueError(f"Warmup '{self.lr_warmup_iters}' must be between 0 and max iterations '{self.max_iters}'.")
+        if self.grad_clip <= 0.: raise ValueError(f"'grad_clip' must be positive: {self.grad_clip:.3f} <= 0")
 
         if not self.device == 'cuda' and self.matmul_precision == 'tf32':
             raise ValueError(f"'{self.matmul_precision}' unavailable for '{self.device}' device.")
@@ -255,13 +256,6 @@ class TrainConfig:
             raise ValueError(msg)
         return BT // substep_BT
 
-    @classmethod
-    def from_dict(cls, cfg_dict):
-        '''Function to build a configuration object from nested dictionaries.'''
-        data = DataConfig(**cfg_dict['data'])
-        model = ModelConfig(**cfg_dict['model'])
-        cfg = cls(**{**cfg_dict, 'data': data, 'model': model})
-        return cfg
 
 #%% Preset configs:
 
@@ -316,6 +310,19 @@ def parse_config() -> TrainConfig:
 
 
 #%% Utility function:
+
+def cfg_from_dict(cls, cfg_dict):
+    '''Function to build a configuration object from nested dictionaries.'''
+    args_dict = dict()
+    for f in fields(cls):                           # loop over the class fields
+        if f.name not in cfg_dict: continue         # field missing (e.g., from an old config)
+        if is_dataclass(f.type):
+            args_dict[f.name] = cfg_from_dict(f.type, cfg_dict[f.name])     # construct the nested config instance
+        else:
+            args_dict[f.name] = cfg_dict[f.name]    # copy over the setting
+    cfg = cls(**args_dict)                          # construct the config instance
+    return cfg
+
 
 def config_record(obj) -> dict:
     '''

@@ -6,10 +6,10 @@ This file contains the code to test the config classes.
 #%% Imports:
 
 import pytest
-from dataclasses import replace
+from dataclasses import replace, asdict
 from pathlib import Path
 
-from nanogpt.config import PRESETS, ModelConfig, TrainConfig
+from nanogpt.config import PRESETS, ModelConfig, TrainConfig, cfg_from_dict, config_record
 
 #%% Test defaults with replace:
 
@@ -173,3 +173,19 @@ def test_batch_tokens():
 
     # With DDP:
     assert cfg.get_grad_accum_iters(world_size=2) == 1
+
+def test_cfg_from_dict():
+    '''Function to test the round-trip from a TrainConfig object to a nested dictionary and back.'''
+
+    # Initialization:
+    gpt2_cfg0 = PRESETS['gpt2_cfg']
+
+    # Checkpoint dictionary record:
+    cfg_dict = asdict(gpt2_cfg0)
+    gpt2_cfg = cfg_from_dict(TrainConfig, cfg_dict)
+    assert gpt2_cfg == gpt2_cfg0
+
+    # Record dictionary record (includes derived property keys that are ignored by the dataclass constructor):
+    cfg_dict = config_record(gpt2_cfg0)
+    gpt2_cfg = cfg_from_dict(TrainConfig, cfg_dict)
+    assert gpt2_cfg == gpt2_cfg0
