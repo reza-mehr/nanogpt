@@ -202,8 +202,6 @@ class TrainConfig:
         if self.run_name.startswith(NON_TRAINING_PREFIXES):
             raise ValueError(f"Run name '{self.run_name}' must not start with {NON_TRAINING_PREFIXES}; "
                              f"those prefixes mark benchmark and profile folders.")
-        if self.resume and not (self.run_dir / 'latest.pt').exists():
-            raise FileNotFoundError(f"No checkpoint to resume from: {self.run_dir / 'latest.pt'}")
 
         if self.ckpt_freq < 0: raise ValueError(f"Checkpoint frequency cannot be negative: {self.ckpt_freq} < 0")
         if self.sample_freq < 0: raise ValueError(f"Sampling frequency cannot be negative: {self.sample_freq} < 0")

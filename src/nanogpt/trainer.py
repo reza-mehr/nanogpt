@@ -89,7 +89,16 @@ def train(cfg: TrainConfig, train_data: TokenSplit, val_data: TokenSplit, tokeni
     best_val: float
         Best smoothed loss value over validation data.
 
+    Raises
+    ------
+    FileNotFoundError
+        If cfg.resume is True but the checkpoint 'latest.pt' is missing.
+
     '''
+    # Error handling:
+    if cfg.resume and not (cfg.run_dir / 'latest.pt').exists():
+        raise FileNotFoundError(f"No checkpoint to resume from: {cfg.run_dir / 'latest.pt'}")
+
     # Set up distributed data parallelism if requested:
     ddp = DDPInfo.setup(cfg.device)
 
