@@ -32,11 +32,9 @@ def sample_logits(logits: torch.Tensor, temperature=1.0, topk=None):
     logits (B, vocab_size): tensor
         Logits of the last position for each sequence in the batch.
     temperature: float, optional
-        Divides the logits before softmax. Values < 1 sharpen the distribution, values > 1 flatten it, and 0 gives greedy (argmax) decoding.
-        The default is 1.0, in which case the distribution is unaltered.
+        Divides the logits before softmax. Values < 1 sharpen the distribution, values > 1 flatten it, and 0 gives greedy (argmax) decoding. The default is 1.0, in which case the distribution is unaltered.
     topk: int, optional
-        Keep only the top_k most likely tokens; topk=1 gives greedy decoding.
-        The default is None, in which case all tokens are kept.
+        Keep only the topk most likely tokens; topk=1 gives greedy decoding. The default is None, in which case all tokens are kept.
 
     Returns
     -------
@@ -49,11 +47,9 @@ def sample_logits(logits: torch.Tensor, temperature=1.0, topk=None):
         If temperature < 0 or topk < 1.
 
     '''
-    # Validate inputs:
-    if temperature < 0:
-        raise ValueError(f"'temperature' must be >= 0, got {temperature}")
-    if topk is not None and topk < 1:
-        raise ValueError(f"'topk' must be >= 1 or None, got {topk}")
+    # Error handling:
+    if temperature < 0: raise ValueError(f"'temperature' must be >= 0, got {temperature}")
+    if topk is not None and topk < 1: raise ValueError(f"'topk' must be >= 1 or None, got {topk}")
 
     # Greedy decoding:
     if temperature == 0 or topk == 1:

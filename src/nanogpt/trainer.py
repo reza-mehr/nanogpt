@@ -221,7 +221,7 @@ def setup_io(cfg: TrainConfig, model: nn.Module, ddp: DDPInfo, tokenizer_meta: d
     # Initialize 'samples.md' to save generated samples if requested:
     if cfg.sample_freq > 0 and not (cfg.run_dir / 'samples.md').exists():
         (cfg.run_dir / 'samples.md').write_text(
-            f'## Interim Samples\n\nSeed {cfg.sample_seed}, {cfg.sample_tokens} new tokens'
+            f'## Interim Samples\n\nSeed {cfg.sample_seed}, temperature {cfg.sample_temp}, topk {cfg.sample_topk}, {cfg.sample_tokens} new tokens'
         )
 
     # Construct the run-state object for the main process:
@@ -608,7 +608,7 @@ def samples_section(cfg: TrainConfig, model: nn.Module, state: RunState, step: i
     '''
     if step is None:
         header = (f'### Samples\n\nFinal model (step {cfg.max_iters}), seed {cfg.sample_seed}, '
-                f'{cfg.sample_tokens} new tokens.')
+                f'temperature {cfg.sample_temp}, topk {cfg.sample_topk}, {cfg.sample_tokens} new tokens.')
     else:
         header = f'\n\n### Step {step}'             # truncate_samples_md() depends on this pattern
 
@@ -616,7 +616,7 @@ def samples_section(cfg: TrainConfig, model: nn.Module, state: RunState, step: i
         tok = build_tokenizer(state.tokenizer_meta)
         parts = [header]
         for prompt in cfg.sample_prompts:
-            text = generate_text(model, tok, prompt, cfg.sample_tokens, temperature=1.0, top_k=None, use_cache=False, seed=cfg.sample_seed)
+            text = generate_text(model, tok, prompt, cfg.sample_tokens, cfg.sample_temp, cfg.sample_topk, use_cache=False, seed=cfg.sample_seed)
             parts.append(f'#### Prompt: {prompt!r}\n\n```text\n{text}\n```')
         return '\n\n'.join(parts)
     except Exception as err:

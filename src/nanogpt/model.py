@@ -595,7 +595,7 @@ class GPT(nn.Module):
         temperature: float, optional
             Divides the logits before softmax. Values < 1 sharpen the distribution, values > 1 flatten it, and 0 gives greedy (argmax) decoding. The default is 1.0, in which case the distribution is unaltered.
         topk: int, optional
-            Keep only the top_k most likely tokens; topk=1 gives greedy decoding. The default is None, in which case all tokens are kept.
+            Keep only the topk most likely tokens; topk=1 gives greedy decoding. The default is None, in which case all tokens are kept.
         use_cache: bool, optional
             If True, use key-value caching. The default is True.
         cache: KVCache, optional
@@ -634,7 +634,7 @@ class GPT(nn.Module):
         temperature: float
             Divides the logits before softmax. Values < 1 sharpen the distribution, values > 1 flatten it, and 0 gives greedy (argmax) decoding.
         topk: int
-            Keep only the top_k most likely tokens; topk=1 gives greedy decoding.
+            Keep only the topk most likely tokens; topk=1 gives greedy decoding.
 
         Returns
         -------
@@ -671,7 +671,7 @@ class GPT(nn.Module):
         temperature: float
             Divides the logits before softmax. Values < 1 sharpen the distribution, values > 1 flatten it, and 0 gives greedy (argmax) decoding.
         topk: int
-            Keep only the top_k most likely tokens; topk=1 gives greedy decoding.
+            Keep only the topk most likely tokens; topk=1 gives greedy decoding.
         cache: KVCache, optional
             Key-value cache. The default is None in which case, a new cache will be constructed.
             Ensure that the cache parameters match the model and input batch size.
@@ -803,7 +803,7 @@ class BigramLanguageModel(nn.Module):
         temperature: float, optional
             Divides the logits before softmax. Values < 1 sharpen the distribution, values > 1 flatten it, and 0 gives greedy (argmax) decoding. The default is 1.0, in which case the distribution is unaltered.
         topk: int, optional
-            Keep only the top_k most likely tokens; topk=1 gives greedy decoding. The default is None, in which case all tokens are kept.
+            Keep only the topk most likely tokens; topk=1 gives greedy decoding. The default is None, in which case all tokens are kept.
         use_cache, cache: are required for API consistency and are not used in this method.
 
         Returns

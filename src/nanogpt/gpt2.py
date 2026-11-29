@@ -278,7 +278,7 @@ class GPT2(nn.Module):
         temperature: float, optional
             Divides the logits before softmax. Values < 1 sharpen the distribution, values > 1 flatten it, and 0 gives greedy (argmax) decoding. The default is 1.0, in which case the distribution is unaltered.
         topk: int, optional
-            Keep only the top_k most likely tokens; topk=1 gives greedy decoding. The default is None, in which case all tokens are kept.
+            Keep only the topk most likely tokens; topk=1 gives greedy decoding. The default is None, in which case all tokens are kept.
         use_cache, cache: are required for API consistency and are not used in this method.
 
         Returns

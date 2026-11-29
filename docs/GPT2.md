@@ -247,7 +247,6 @@ All three failures came from paths the laptop tests (CPU, gloo, few cores, tiny 
 ## Next Steps
 
 - **Measure OpenAI's GPT-2 124M val loss** on the same val split, for a like-for-like baseline.
-- **Move temperature and top-k into the configs** instead of hard-coding them in the trainer's sampling.
 - **Profile compute/communication overlap** under DDP, for both compile orders.
 - **Check recompiles from the gradient-sync toggle on 2 GPUs.**
 - **Record the dataset config** (`sample-10BT`) in the tokenized data's `meta.json`, next to the repo id and revision.
@@ -359,7 +358,7 @@ bash scripts/reproduce_gpt2.sh full
 With `model.pt` in `runs/gpt2_full/main/`, the samples in [Samples](#samples) come from:
 
 ```bash
-uv run scripts/generate.py --run-name main --out-dir runs/gpt2_full --temperature 0.8 --top-k 50 --seed 0 --device cpu --prompt "Hello, I'm a language model,"
+uv run scripts/generate.py --run-name main --out-dir runs/gpt2_full --temperature 0.8 --topk 50 --seed 0 --device cpu --prompt "Hello, I'm a language model,"
 ```
 
 Leave out `--prompt` for the empty-prompt sample.

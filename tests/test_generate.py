@@ -53,11 +53,11 @@ def test_random_seed_restoration(device):
     # Test that the training seed stays independent of the generation seed:
     torch.manual_seed(cfg.seed)
     before, before_cpu = _get_rng_state(device), _get_rng_state('cpu')
-    text1 = generate_text(model, tok, prompt, new_tokens, temperature=1.0, top_k=None, use_cache=False, seed=seed)
+    text1 = generate_text(model, tok, prompt, new_tokens, temperature=1.0, topk=None, use_cache=False, seed=seed)
     assert torch.equal(before, _get_rng_state(device))
     assert torch.equal(before_cpu, _get_rng_state('cpu'))   # fork_rng always forks CPU generator regardless of 'device'
 
     # Test that for a fixed seed, generation stays independent of the training seed:
     torch.manual_seed(cfg.seed+2)
-    text2 = generate_text(model, tok, prompt, new_tokens, temperature=1.0, top_k=None, use_cache=False, seed=seed)
+    text2 = generate_text(model, tok, prompt, new_tokens, temperature=1.0, topk=None, use_cache=False, seed=seed)
     assert text1 == text2

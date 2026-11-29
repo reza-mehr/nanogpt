@@ -176,28 +176,40 @@ class TrainConfig:
     sample_prompts: tuple[str, ...] = ('',)                 # prompts for samples; '' starts from the start token
     sample_tokens: int = 200                                # new tokens per sample
     sample_seed: int = 0                                    # fixed seed so samples are comparable across runs
+    sample_temp: float = 1.0
+    # divides the logits before softmax during sample generation, values < 1 sharpen the distribution
+    sample_topk: int | None = None                          # keep only the top-k most likely tokens for sample generation
     sample_freq: int = 0
     # save 'samples.md' every 'sample-freq * eval-interval' intervals, final samples in 'report.md' are generated for 'sample-prompts' regardless
 
     def __post_init__(self):
         '''Function to validate input arguments and assign default values.'''
-        if not self.device == 'cuda' and self.matmul_precision == 'tf32':
-            raise ValueError(f"'{self.matmul_precision}' unavailable for '{self.device}' device.")
+
+        B, T, BT = self.batch_size, self.model.block_size, self.batch_tokens
+        if BT is not None and ( BT < B * T or BT % (B * T) > 0 ):
+            raise ValueError(f"'batch_tokens' must be a multiple of B*T: {BT} % ({B} * {T}) = {BT % (B*T)}")
+
         if self.lr_schedule == 'cosine' and not (0 < self.lr_warmup_iters < self.max_iters):
             raise ValueError(f"Warmup '{self.lr_warmup_iters}' must be between 0 and max iterations '{self.max_iters}'.")
+
+        if not self.device == 'cuda' and self.matmul_precision == 'tf32':
+            raise ValueError(f"'{self.matmul_precision}' unavailable for '{self.device}' device.")
+        compile_order_vals = get_args(TrainConfig.__annotations__['compile_order'])
+        if self.compile_order not in compile_order_vals:
+            raise ValueError(f"Unknown compile order {self.compile_order!r}; options: {compile_order_vals}")
+
         if self.run_name.startswith(NON_TRAINING_PREFIXES):
             raise ValueError(f"Run name '{self.run_name}' must not start with {NON_TRAINING_PREFIXES}; "
                              f"those prefixes mark benchmark and profile folders.")
         if self.resume and not (self.run_dir / 'latest.pt').exists():
             raise FileNotFoundError(f"No checkpoint to resume from: {self.run_dir / 'latest.pt'}")
-        B, T, BT = self.batch_size, self.model.block_size, self.batch_tokens
-        if BT is not None and ( BT < B * T or BT % (B * T) > 0 ):
-            raise ValueError(f"'batch_tokens' must be a multiple of B*T: {BT} % ({B} * {T}) = {BT % (B*T)}")
+
         if self.ckpt_freq < 0: raise ValueError(f"Checkpoint frequency cannot be negative: {self.ckpt_freq} < 0")
         if self.sample_freq < 0: raise ValueError(f"Sampling frequency cannot be negative: {self.sample_freq} < 0")
-        compile_order_vals = get_args(TrainConfig.__annotations__['compile_order'])
-        if self.compile_order not in compile_order_vals:
-            raise ValueError(f"Unknown compile order {self.compile_order!r}; options: {compile_order_vals}")
+
+        if self.sample_temp < 0: raise ValueError(f"'sample-temp' must be >= 0, got {self.sample_temp}")
+        if self.sample_topk is not None and self.sample_topk < 1:
+            raise ValueError(f"'sample-topk' must be >= 1 or None, got {self.sample_topk}")
 
     @property
     def run_dir(self) -> Path:
@@ -268,7 +280,7 @@ stories_cfg = TrainConfig(data=DataConfig(dir='data/tinystories'),
 
 # Open-AI GPT2 configs (Hugging Face version):
 gpt2_cfg = TrainConfig(model=ModelConfig(name='gpt2', vocab_size=50257, block_size=1024, n_embed=768, n_blocks=12, head_num=12, head_size=64, batched_attention=True, scaled_dot_prod=True, pos_embed='learned', ln_torch=True, dropout=0.),
-                       max_iters=10000, lr_schedule='cosine', learning_rate=6e-4, lr_warmup_iters=500, grad_clip=1.0, weight_decay=0.1, decay_groups=True, beta2=0.95, eval_interval=500, eval_iters=100, ckpt_freq=1, precision='mixed_bf16', batch_mode='sequential')
+                       max_iters=10000, lr_schedule='cosine', learning_rate=6e-4, lr_warmup_iters=500, grad_clip=1.0, weight_decay=0.1, decay_groups=True, beta2=0.95, eval_interval=500, eval_iters=100, ckpt_freq=1, precision='mixed_bf16', batch_mode='sequential', sample_temp=0.8, sample_topk=50)
 
 gpt2_medium_cfg = replace(gpt2_cfg, model = replace(gpt2_cfg.model, n_embed=1024, n_blocks=24, head_num=16) )
 gpt2_large_cfg = replace(gpt2_cfg, model = replace(gpt2_cfg.model, n_embed=1280, n_blocks=36, head_num=20) )
