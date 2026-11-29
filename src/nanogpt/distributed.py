@@ -7,6 +7,7 @@ This file contains the code and utility relevant for distributed data parallelis
 
 import os
 import socket
+import gc
 from dataclasses import dataclass
 
 import torch
@@ -81,7 +82,9 @@ class DDPInfo:
 
     def teardown(self):
         '''Function to tear-down DDP process at the end.'''
-        if self.is_active: destroy_process_group()
+        if not self.is_active: return
+        gc.collect()        # free reference cycles that still hold the DDP wrapper and its process group
+        destroy_process_group()
 
 
 #%% Utility functions:

@@ -11,6 +11,7 @@ import sys
 import subprocess
 import numpy as np
 from dataclasses import replace
+import faulthandler
 
 import pytest
 import torch
@@ -113,9 +114,10 @@ def test_resume_matches_continuous_run_ddp(tmp_path, data, batch_mode, stop_afte
 
 def _worker(rank, world_size, port, cfg, train_data, val_data, meta, stop_after=None):
     '''Worker to set the environment variables and call the DDP training run.'''
+    faulthandler.enable()   # on a fatal signal (e.g. SIGABRT, SIGSEGV), print every thread's Python stack to stderr
     os.environ.update({'RANK': str(rank), 'LOCAL_RANK': str(rank), 'WORLD_SIZE': str(world_size),
                        'MASTER_ADDR': '127.0.0.1', 'MASTER_PORT': str(port)})
-    train(cfg, train_data, val_data, meta, stop_after)    # DDPInfo.setup reads the env vars, inits and tears down
+    train(cfg, train_data, val_data, meta, stop_after)      # DDPInfo.setup reads the env vars, inits and tears down
 
 
 #%% Inference-only checkpoint:

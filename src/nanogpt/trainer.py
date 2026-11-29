@@ -149,6 +149,7 @@ def train(cfg: TrainConfig, train_data: TokenSplit, val_data: TokenSplit, tokeni
             if ddp.is_active: dist.barrier()
 
     finally:
+        del model_wrapped                               # explicitly remove reference to the DDP wrapper
         ddp.teardown()                                  # tear-down DDP process group
         if writer is not None: writer.close()           # flush event files, even on crash or early return
 
