@@ -135,7 +135,7 @@ class TrainConfig:
 
     batch_size: int = 64                                    # sequences per training step
     batch_tokens: None | int = None
-    # total number of tokens in each batch, gradient accumulation is used when batch_tokens > block_size * batch_size
+    # total number of tokens in each batch, gradient accumulation is used when batch_tokens > block_size * batch_size * world_size
     batch_mode: Literal['random', 'sequential'] = 'random'
     # mode to draw training batches from data: random windows, or sequential chunks split across ranks
 
@@ -245,10 +245,15 @@ class TrainConfig:
         return step % (self.eval_interval * self.hellaswag.eval_freq) == 0 or step == self.max_iters
 
     def get_grad_accum_iters(self, world_size: int=1) -> int:
-        '''Number of gradient accumulation steps to realize 'batch_tokens' with B * T tokens.'''
+        '''Number of gradient accumulation steps to realize 'batch_tokens' with B * T * world_size tokens.'''
         if self.batch_tokens is None: return 1
         B, T, BT = self.batch_size, self.model.block_size, self.batch_tokens
-        return BT // (B * T * world_size)
+        substep_BT = B * T * world_size
+        if BT < substep_BT or BT % substep_BT > 0:
+            msg = "'batch_tokens' must be a multiple of B * T * world_size: "
+            msg += f"{BT} % ({B} * {T} * {world_size}) = {BT % substep_BT}"
+            raise ValueError(msg)
+        return BT // substep_BT
 
     @classmethod
     def from_dict(cls, cfg_dict):

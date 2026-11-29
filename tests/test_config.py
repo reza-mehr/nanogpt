@@ -149,9 +149,19 @@ def test_batch_tokens():
     with pytest.raises(ValueError, match='batch_tokens'):
         TrainConfig(model=ModelConfig(block_size=8), batch_size=2, batch_tokens=-16)
 
-    # 'batch_tokens' not a multiple of B*T:
+    # 'batch_tokens' not a multiple of B * T:
     with pytest.raises(ValueError, match='batch_tokens'):
         TrainConfig(model=ModelConfig(block_size=8), batch_size=2, batch_tokens=17)
+
+    # 'batch_tokens' not a multiple of B * T * world_size:
+    cfg = TrainConfig(model=ModelConfig(block_size=9), batch_size=2, batch_tokens=18*3)
+    with pytest.raises(ValueError, match='batch_tokens'):
+        cfg.get_grad_accum_iters(world_size=2)
+
+    # 'batch_tokens' smaller than B * T * world_size:
+    cfg = TrainConfig(model=ModelConfig(block_size=8), batch_size=2, batch_tokens=16)
+    with pytest.raises(ValueError, match='batch_tokens'):
+        cfg.get_grad_accum_iters(world_size=2)
 
     # Given 'batch_tokens' value:
     cfg = TrainConfig(model=ModelConfig(block_size=8), batch_size=2, batch_tokens=16)
@@ -160,3 +170,6 @@ def test_batch_tokens():
     # With gradient accumulation:
     cfg = TrainConfig(model=ModelConfig(block_size=8), batch_size=2, batch_tokens=32)
     assert cfg.get_grad_accum_iters() == 2
+
+    # With DDP:
+    assert cfg.get_grad_accum_iters(world_size=2) == 1
